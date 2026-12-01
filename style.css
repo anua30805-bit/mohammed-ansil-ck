@@ -1546,6 +1546,15 @@ body.ember-active .global-ember-canvas {
   border-color: var(--accent-lime);
   color: var(--accent-lime);
 }
+.vid-ctrl-pill.is-sound-on {
+  border-color: var(--accent-lime);
+  color: var(--accent-lime);
+  background: rgba(7, 7, 7, 0.88);
+}
+.vid-ctrl-pill.needs-gesture {
+  border-color: rgba(200, 243, 29, 0.55);
+  color: var(--accent-lime);
+}
 
 .work-num {
   display: inline-block;

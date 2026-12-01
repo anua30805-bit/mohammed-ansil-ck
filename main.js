@@ -220,6 +220,135 @@ document.addEventListener('DOMContentLoaded', () => {
   // 6. PORTFOLIO FILTERING, INLINE VIDEO CONTROLS & DETAILS DRAWERS
   const filterBtns = document.querySelectorAll('.filter-btn');
   const workCards = document.querySelectorAll('.project-card');
+  const projectModal = document.getElementById('projectModal');
+
+  let autoWorkSoundEnabled = true;
+  let audioNeedsGesture = false;
+  let currentSoundCard = null;
+  let workAudioRaf = null;
+
+  const setWorkCardMuteUI = (card, isSoundOn, needsGesturePrompt = false) => {
+    const muteBtn = card ? card.querySelector('.toggle-mute') : null;
+    if (!muteBtn) return;
+    muteBtn.classList.toggle('is-sound-on', Boolean(isSoundOn));
+    muteBtn.classList.toggle('needs-gesture', Boolean(!isSoundOn && needsGesturePrompt));
+    if (isSoundOn) {
+      muteBtn.innerHTML = '<i class="fa-solid fa-volume-high"></i> <span>Sound on</span>';
+    } else if (needsGesturePrompt) {
+      muteBtn.innerHTML = '<i class="fa-solid fa-volume-xmark"></i> <span>Tap for sound</span>';
+    } else {
+      muteBtn.innerHTML = '<i class="fa-solid fa-volume-xmark"></i> <span>Sound off</span>';
+    }
+  };
+
+  const muteAllWorkVideos = (exceptCard = null) => {
+    workCards.forEach(card => {
+      if (card === exceptCard) return;
+      const v = card.querySelector('.work-video');
+      if (v) v.muted = true;
+      setWorkCardMuteUI(card, false, false);
+    });
+  };
+
+  const getActiveVisibleWorkCard = () => {
+    if (document.hidden) return null;
+    if (projectModal && projectModal.classList.contains('active')) return null;
+
+    const vh = window.innerHeight || document.documentElement.clientHeight || 900;
+    const viewportCenter = vh * 0.5;
+    let bestCard = null;
+    let bestScore = Infinity;
+
+    workCards.forEach(card => {
+      if (window.getComputedStyle(card).display === 'none') return;
+      const v = card.querySelector('.work-video');
+      if (!v) return;
+      const rect = v.getBoundingClientRect();
+      if (rect.height <= 0) return;
+
+      const visibleTop = Math.max(rect.top, 0);
+      const visibleBottom = Math.min(rect.bottom, vh);
+      const visiblePx = Math.max(0, visibleBottom - visibleTop);
+      if (visiblePx < Math.min(rect.height * 0.35, 160)) return;
+
+      const centerDist = Math.abs((rect.top + rect.bottom) * 0.5 - viewportCenter);
+      // Slight hysteresis prevents rapid toggling right at card boundaries
+      const adjustedScore = card === currentSoundCard ? centerDist - 24 : centerDist;
+      if (adjustedScore < bestScore) {
+        bestScore = adjustedScore;
+        bestCard = card;
+      }
+    });
+
+    return bestCard;
+  };
+
+  const syncWorkAudio = () => {
+    const activeCard = getActiveVisibleWorkCard();
+    currentSoundCard = activeCard;
+    muteAllWorkVideos(activeCard);
+
+    if (!activeCard) return;
+    const video = activeCard.querySelector('.work-video');
+    const playBtn = activeCard.querySelector('.toggle-play');
+    if (!video) return;
+
+    if (video.dataset.userPaused === 'true') {
+      video.muted = true;
+      setWorkCardMuteUI(activeCard, false, false);
+      return;
+    }
+
+    if (!autoWorkSoundEnabled) {
+      video.muted = true;
+      if (video.paused) video.play().catch(() => {});
+      setWorkCardMuteUI(activeCard, false, false);
+      return;
+    }
+
+    video.volume = 1;
+    video.muted = false;
+    if (playBtn) playBtn.innerHTML = '<i class="fa-solid fa-pause"></i> <span>Pause</span>';
+    setWorkCardMuteUI(activeCard, true, false);
+
+    const playPromise = video.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise.then(() => {
+        if (activeCard === currentSoundCard && !video.muted && !video.paused) {
+          audioNeedsGesture = false;
+          setWorkCardMuteUI(activeCard, true, false);
+        }
+      }).catch(() => {
+        // Browser blocked unmuted playback before first interaction; keep playing muted until tapped
+        video.muted = true;
+        audioNeedsGesture = true;
+        video.play().catch(() => {});
+        if (activeCard === currentSoundCard) {
+          setWorkCardMuteUI(activeCard, false, true);
+        }
+      });
+    }
+  };
+
+  const queueWorkAudioSync = () => {
+    if (workAudioRaf) return;
+    workAudioRaf = requestAnimationFrame(() => {
+      workAudioRaf = null;
+      syncWorkAudio();
+    });
+  };
+
+  const unlockWorkAudioOnGesture = (e) => {
+    if (e.target && e.target.closest && e.target.closest('.toggle-mute')) return;
+    if (audioNeedsGesture && autoWorkSoundEnabled) {
+      audioNeedsGesture = false;
+      syncWorkAudio();
+    }
+  };
+
+  ['pointerup', 'click', 'touchend', 'keydown'].forEach(evt => {
+    document.addEventListener(evt, unlockWorkAudioOnGesture, { passive: true });
+  });
 
   filterBtns.forEach(btn => {
     btn.addEventListener('click', () => {
@@ -232,6 +361,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const visible = filter === 'all' || category === filter;
         card.style.display = visible ? 'grid' : 'none';
       });
+      queueWorkAudioSync();
     });
   });
 
@@ -242,6 +372,25 @@ document.addEventListener('DOMContentLoaded', () => {
     const detailsAcc = card.querySelector('.work-details-accordion');
     const detailsBtn = card.querySelector('.details-toggle-btn');
 
+    if (video) {
+      video.addEventListener('pause', () => {
+        // Catch browsers that asynchronously pause unmuted video prior to user gesture
+        if (
+          video.dataset.userPaused !== 'true' &&
+          !video.muted &&
+          navigator.userActivation &&
+          !navigator.userActivation.hasBeenActive
+        ) {
+          video.muted = true;
+          audioNeedsGesture = true;
+          video.play().catch(() => {});
+          if (card === currentSoundCard) {
+            setWorkCardMuteUI(card, false, true);
+          }
+        }
+      });
+    }
+
     if (playBtn && video) {
       playBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -249,10 +398,13 @@ document.addEventListener('DOMContentLoaded', () => {
           video.dataset.userPaused = 'false';
           video.play().catch(() => {});
           playBtn.innerHTML = '<i class="fa-solid fa-pause"></i> <span>Pause</span>';
+          queueWorkAudioSync();
         } else {
           video.dataset.userPaused = 'true';
+          video.muted = true;
           video.pause();
           playBtn.innerHTML = '<i class="fa-solid fa-play"></i> <span>Play</span>';
+          setWorkCardMuteUI(card, false, false);
         }
       });
     }
@@ -260,10 +412,22 @@ document.addEventListener('DOMContentLoaded', () => {
     if (muteBtn && video) {
       muteBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        video.muted = !video.muted;
-        muteBtn.innerHTML = video.muted
-          ? '<i class="fa-solid fa-volume-xmark"></i> <span>Sound off</span>'
-          : '<i class="fa-solid fa-volume-high"></i> <span>Sound on</span>';
+        if (video.muted) {
+          audioNeedsGesture = false;
+          autoWorkSoundEnabled = true;
+          muteAllWorkVideos(card);
+          currentSoundCard = card;
+          video.dataset.userPaused = 'false';
+          video.volume = 1;
+          video.muted = false;
+          video.play().catch(() => {});
+          if (playBtn) playBtn.innerHTML = '<i class="fa-solid fa-pause"></i> <span>Pause</span>';
+          setWorkCardMuteUI(card, true, false);
+        } else {
+          video.muted = true;
+          autoWorkSoundEnabled = false;
+          setWorkCardMuteUI(card, false, false);
+        }
       });
     }
 
@@ -279,7 +443,6 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // 7. DARK GLASS LIGHTBOX MODAL
-  const projectModal = document.getElementById('projectModal');
   const modalCloseBtn = document.getElementById('modalCloseBtn');
   const modalImg = document.getElementById('modalImg');
   const modalVideo = document.getElementById('modalVideo');
@@ -289,6 +452,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const modalTools = document.getElementById('modalTools');
 
   const openProjectModal = (card) => {
+    muteAllWorkVideos(null);
     const title = card.getAttribute('data-title');
     const tag = card.getAttribute('data-tag');
     const desc = card.getAttribute('data-desc');
@@ -335,6 +499,7 @@ document.addEventListener('DOMContentLoaded', () => {
       projectModal.setAttribute('aria-hidden', 'true');
       document.body.style.overflow = '';
     }
+    queueWorkAudioSync();
   };
 
   workCards.forEach(card => {
@@ -662,10 +827,18 @@ document.addEventListener('DOMContentLoaded', () => {
     syncEmberZones();
   }
 
-  // Keep muted ambient preview videos animating cleanly when visible (unless manually paused)
+  // Keep ambient preview videos animating cleanly when visible & sync scroll audio on work cards
   const loopVideos = document.querySelectorAll('.floating-preview-card video, .work-video');
   const ensureVideoPlayback = (video) => {
     if (!video || video.dataset.userPaused === 'true') return;
+    if (video.classList.contains('work-video')) {
+      queueWorkAudioSync();
+      if (video.paused && !autoWorkSoundEnabled) {
+        video.muted = true;
+        video.play().catch(() => {});
+      }
+      return;
+    }
     if (video.paused) {
       video.muted = true;
       video.play().catch(() => {});
@@ -678,21 +851,32 @@ document.addEventListener('DOMContentLoaded', () => {
         ensureVideoPlayback(v);
       }
     });
+    queueWorkAudioSync();
   };
   if ('IntersectionObserver' in window && loopVideos.length) {
     const vidObs = new IntersectionObserver((entries) => {
       entries.forEach(entry => {
         if (entry.isIntersecting) {
           ensureVideoPlayback(entry.target);
+        } else if (entry.target.classList.contains('work-video')) {
+          queueWorkAudioSync();
         }
       });
     }, { threshold: 0.05 });
     loopVideos.forEach(v => vidObs.observe(v));
   }
+  window.addEventListener('scroll', queueWorkAudioSync, { passive: true });
+  window.addEventListener('resize', queueWorkAudioSync, { passive: true });
+  window.addEventListener('hashchange', () => setTimeout(queueWorkAudioSync, 60));
   window.addEventListener('touchstart', resumeVisibleVideos, { once: true, passive: true });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) resumeVisibleVideos();
+    if (document.hidden) {
+      muteAllWorkVideos(null);
+    } else {
+      resumeVisibleVideos();
+    }
   });
+  syncWorkAudio();
 
   // 10. SCROLL REVEAL ENTRANCE OBSERVER (Progressive Enhancement)
   const revealEls = document.querySelectorAll('.reveal-up');
